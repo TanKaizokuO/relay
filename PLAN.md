@@ -96,7 +96,7 @@ At-least-once vs exactly-once, idempotency, backoff with jitter, percentiles, ho
 - [ ] Failure modes / trade-offs section
 - [ ] GitHub Actions CI (lint, types, tests, chaos test) with a badge
 - [ ] Small labelled commits merged through PRs
-- [ ] Pushed to `TanKaizokuO/relay` with `/ship`, and pinned
+- [ ] Pushed to `TanKaizokuO/relay` with `/push-to-gh`, and pinned
 - [ ] Tracking: add Locust and Prometheus to `~/Code/Tanishq_current_ability.md`; flip Relay to `BUILT` in `resume/Microsoft_SWE-Intern/things_mentioned.md` and fill in the real numbers
 
 ## First session (2 Oct)
