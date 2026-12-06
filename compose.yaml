@@ -1,0 +1,81 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, "yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_DB: relay
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, relay, -d, relay]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  api:
+    image: relay:local
+    build: .
+    command: python -m relay api --host 0.0.0.0
+    environment: &relay_environment
+      RELAY_REDIS_URL: redis://redis:6379/0
+      RELAY_POSTGRES_DSN: postgresql://relay@postgres:5432/relay
+    depends_on: &relay_dependencies
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+  worker:
+    image: relay:local
+    build: .
+    command: python -m relay worker --handler noop --concurrency 16
+    environment: *relay_environment
+    depends_on: *relay_dependencies
+    expose:
+      - "9100"
+    deploy:
+      replicas: 4
+  reaper:
+    image: relay:local
+    build: .
+    command: python -m relay reaper
+    environment: *relay_environment
+    depends_on: *relay_dependencies
+  scheduler:
+    image: relay:local
+    build: .
+    command: python -m relay scheduler
+    environment: *relay_environment
+    depends_on: *relay_dependencies
+  prometheus:
+    image: prom/prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  grafana:
+    image: grafana/grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+volumes:
+  redis: {}
+  postgres: {}

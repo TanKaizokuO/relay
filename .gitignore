@@ -1,4 +1,3 @@
-# Local and agent folders
 .venv/
 .env
 .env.*
@@ -9,3 +8,9 @@ __pycache__/
 node_modules/
 .DS_Store
 Thumbs.db
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/

@@ -1,0 +1,73 @@
+{
+  "uid": "relay-overview",
+  "title": "Relay overview",
+  "tags": ["relay"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Queue depth",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "max by (queue) (relay_queue_depth)", "legendFormat": "{{queue}}"}]
+    },
+    {
+      "id": 2,
+      "title": "Throughput",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "sum by (queue) (rate(relay_jobs_finished_total[5m]))", "legendFormat": "{{queue}}"}]
+    },
+    {
+      "id": 3,
+      "title": "Success vs dead-letter rate",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(relay_jobs_finished_total{status=\"succeeded\"}[5m]))", "legendFormat": "Succeeded"},
+        {"refId": "B", "expr": "sum(rate(relay_dead_letters_total[5m]))", "legendFormat": "Dead-lettered"}
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Retry rate",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "sum by (queue) (rate(relay_job_retries_total[5m]))", "legendFormat": "{{queue}}"}]
+    },
+    {
+      "id": 5,
+      "title": "Enqueue-to-complete latency",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 18, "x": 0, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(relay_job_latency_seconds_bucket[5m])))", "legendFormat": "p50"},
+        {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(relay_job_latency_seconds_bucket[5m])))", "legendFormat": "p95"},
+        {"refId": "C", "expr": "histogram_quantile(0.99, sum by (le) (rate(relay_job_latency_seconds_bucket[5m])))", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Workers up",
+      "type": "stat",
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "count(up{job=\"relay-workers\"} == 1) or vector(0)", "legendFormat": "Workers", "instant": true}]
+    }
+  ]
+}
