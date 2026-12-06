@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from relay.jobs import Job
-from relay.store import current_tx
+from relay.store import SCHEMA_LOCK_KEY, current_tx
 from relay.worker import Handler
 
 
@@ -27,7 +27,8 @@ def make_delay_handler(ms: float) -> Handler:
 
 
 async def ensure_effects_table(pool: AsyncConnectionPool[AsyncConnection[Any]]) -> None:
-    async with pool.connection() as connection:
+    async with pool.connection() as connection, connection.transaction():
+        await connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK_KEY,))
         await connection.execute(
             "CREATE TABLE IF NOT EXISTS effects ("
             "job_id uuid PRIMARY KEY, worker text NOT NULL, "

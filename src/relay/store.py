@@ -19,6 +19,10 @@ from relay.ports import DeadLetter
 
 _transaction: ContextVar[AsyncConnection[Any]] = ContextVar("relay_transaction")
 
+# Concurrent `CREATE TABLE IF NOT EXISTS` can still collide on the table's row type, so
+# every process that creates tables takes this transaction-scoped advisory lock first.
+SCHEMA_LOCK_KEY = 7_204_001
+
 
 def current_tx() -> AsyncConnection[Any]:
     """Return the connection for the current effect, or raise LookupError."""
@@ -31,6 +35,7 @@ class PostgresStore:
 
     async def create_schema(self) -> None:
         async with self.pool.connection() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK_KEY,))
             await connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS completions (
