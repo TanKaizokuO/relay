@@ -1,5 +1,7 @@
 # Relay
 
+[![CI](https://github.com/TanKaizokuO/relay/actions/workflows/ci.yaml/badge.svg)](https://github.com/TanKaizokuO/relay/actions/workflows/ci.yaml)
+
 A background-job service that does not lose work. Jobs survive worker crashes, a retried or redelivered job does not repeat its effect, and every stage is measured.
 
 Python 3.11 · asyncio · FastAPI · Redis Streams · PostgreSQL · Prometheus · Grafana · Locust · pytest
