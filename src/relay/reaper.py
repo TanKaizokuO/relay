@@ -1,0 +1,51 @@
+import asyncio
+import contextlib
+from collections.abc import Sequence
+
+from relay.broker import Broker
+from relay.ports import DeadLetterStore, MetricsSink
+
+
+class Reaper:
+    def __init__(
+        self,
+        broker: Broker,
+        queues: Sequence[str],
+        *,
+        consumer: str = "reaper",
+        min_idle_ms: int = 30000,
+        dead_letters: DeadLetterStore | None = None,
+        metrics: MetricsSink | None = None,
+    ) -> None:
+        self._broker = broker
+        self._queues = queues
+        self._consumer = consumer
+        self._min_idle_ms = min_idle_ms
+        self._dead_letters = dead_letters
+        self._metrics = metrics
+
+    async def run_once(self) -> int:
+        handled = 0
+        for queue in self._queues:
+            deliveries = await self._broker.reclaim_stale(
+                queue, self._consumer, min_idle_ms=self._min_idle_ms
+            )
+            for delivery in deliveries:
+                job = delivery.job
+                if job.attempts >= job.max_attempts:
+                    error = "worker lost while processing final attempt"
+                    await self._broker.dead(delivery, error)
+                    if self._dead_letters is not None:
+                        await self._dead_letters.add(job, error)
+                    if self._metrics is not None:
+                        self._metrics.job_dead(delivery.queue)
+                else:
+                    await self._broker.release(delivery)
+                handled += 1
+        return handled
+
+    async def run_forever(self, stop: asyncio.Event, interval_s: float = 5.0) -> None:
+        while not stop.is_set():
+            await self.run_once()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=interval_s)
