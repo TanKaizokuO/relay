@@ -1,0 +1,111 @@
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
+
+from relay.broker import Broker
+from relay.jobs import Delivery, Job, Status
+from relay.ports import CompletionStore, DeadLetterStore, MetricsSink
+from relay.retry import ExponentialBackoff, RetryPolicy
+
+Handler = Callable[[Job], Awaitable[None]]
+
+
+class Worker:
+    def __init__(
+        self,
+        broker: Broker,
+        handler: Handler,
+        *,
+        consumer: str,
+        queue: str = "default",
+        retry_policies: Mapping[str, RetryPolicy] | None = None,
+        timeout: float = 30.0,
+        heartbeat_s: float | None = None,
+        completions: CompletionStore | None = None,
+        dead_letters: DeadLetterStore | None = None,
+        metrics: MetricsSink | None = None,
+    ) -> None:
+        self.broker = broker
+        self.consumer = consumer
+        self.queue = queue
+        self._handler = handler
+        self._retry_policies = retry_policies if retry_policies is not None else {}
+        self._default_retry = ExponentialBackoff()
+        self._timeout = timeout
+        self._heartbeat_s = timeout / 3 if heartbeat_s is None else heartbeat_s
+        self._completions = completions
+        self._dead_letters = dead_letters
+        self._metrics = metrics
+
+    async def run_one(self) -> bool:
+        return await self._run_one(block_ms=0)
+
+    async def run_forever(self, stop: asyncio.Event, *, poll_ms: int = 500) -> None:
+        while not stop.is_set():
+            processed = await self._run_one(block_ms=poll_ms)
+            if not processed and poll_ms == 0:
+                await asyncio.sleep(0)
+
+    async def _run_one(self, *, block_ms: int) -> bool:
+        delivery = await self.broker.dequeue(self.queue, self.consumer, block_ms=block_ms)
+        if delivery is None:
+            return False
+        await self.process(delivery)
+        return True
+
+    async def process(self, delivery: Delivery) -> None:
+        job = delivery.job
+        if self._metrics is not None:
+            self._metrics.set_depth(delivery.queue, await self.broker.depth(delivery.queue))
+
+        task = asyncio.current_task()
+        cancellations = task.cancelling() if task is not None else 0
+        failure: Exception | None = None
+        executed = False
+        async with asyncio.TaskGroup() as group:
+            heartbeat = group.create_task(self._heartbeat(delivery))
+            try:
+                executed = await asyncio.wait_for(self._execute(job), timeout=self._timeout)
+            except Exception as exc:
+                failure = exc
+            finally:
+                heartbeat.cancel()
+
+        # On Python 3.11 wait_for can return a result concurrent with cancellation.
+        if task is not None and task.cancelling() > cancellations:
+            raise asyncio.CancelledError
+
+        if failure is not None:
+            await self._fail(delivery, failure)
+            return
+
+        await self.broker.ack(delivery)
+        if executed and self._metrics is not None:
+            latency = max(0.0, self.broker.now() - job.created_at)
+            self._metrics.job_finished(delivery.queue, Status.SUCCEEDED, latency)
+
+    async def _execute(self, job: Job) -> bool:
+        if self._completions is not None:
+            return await self._completions.execute_once(job, lambda: self._handler(job))
+        await self._handler(job)
+        return True
+
+    async def _heartbeat(self, delivery: Delivery) -> None:
+        while True:
+            await asyncio.sleep(self._heartbeat_s)
+            await self.broker.heartbeat(delivery)
+
+    async def _fail(self, delivery: Delivery, failure: Exception) -> None:
+        job = delivery.job
+        queue = delivery.queue
+        if job.attempts >= job.max_attempts:
+            error = str(failure) or type(failure).__name__
+            await self.broker.dead(delivery, error)
+            if self._dead_letters is not None:
+                await self._dead_letters.add(job, error)
+            if self._metrics is not None:
+                self._metrics.job_dead(queue)
+        else:
+            policy = self._retry_policies.get(queue, self._default_retry)
+            await self.broker.retry(delivery, policy.delay(job.attempts))
+            if self._metrics is not None:
+                self._metrics.job_retried(queue)
