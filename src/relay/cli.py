@@ -1,10 +1,13 @@
 import argparse
 import asyncio
 import signal
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any, cast
 
 import uvicorn
+from croniter import croniter
 from prometheus_client import CollectorRegistry, start_http_server
 from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
@@ -14,6 +17,7 @@ from relay.config import Settings
 from relay.dispatcher import PriorityDispatcher
 from relay.handlers import ensure_effects_table, get_handler
 from relay.idempotency import EnqueueDeduper
+from relay.jobs import Job
 from relay.metrics import Metrics
 from relay.ratelimit import TokenBucketLimiter
 from relay.reaper import Reaper
@@ -40,6 +44,38 @@ def _handler(value: str) -> Handler:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
+@dataclass(frozen=True)
+class CronSpec:
+    name: str
+    expr: str
+    job_type: str
+
+
+class _CronAction(argparse.Action):
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        name, expr, job_type = cast(Sequence[str], values)
+        if not croniter.is_valid(expr):
+            parser.error(f"argument --cron: invalid cron expression: {expr!r}")
+        specs: list[CronSpec] = list(getattr(namespace, self.dest, None) or [])
+        if any(spec.name == name for spec in specs):
+            parser.error(f"argument --cron: duplicate name: {name!r}")
+        specs.append(CronSpec(name, expr, job_type))
+        setattr(namespace, self.dest, specs)
+
+
+def _cron_job(queue: str, job_type: str) -> Callable[[], Job]:
+    def make_job() -> Job:
+        return Job(queue=queue, payload={"type": job_type})
+
+    return make_job
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="relay", description="Run Relay services")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -52,7 +88,14 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--concurrency", type=_positive_int, default=8)
     worker.add_argument("--metrics-port", type=_positive_int, default=None)
     commands.add_parser("reaper", help="reclaim stale jobs")
-    commands.add_parser("scheduler", help="promote scheduled jobs")
+    scheduler = commands.add_parser("scheduler", help="promote scheduled jobs and fire cron jobs")
+    scheduler.add_argument(
+        "--cron",
+        action=_CronAction,
+        nargs=3,
+        metavar=("NAME", "EXPR", "JOB_TYPE"),
+        help="enqueue a job with payload {'type': JOB_TYPE} on each EXPR slot; repeatable",
+    )
     return parser
 
 
@@ -131,7 +174,11 @@ async def run(args: argparse.Namespace, settings: Settings) -> None:
                 )
                 await reaper.run_forever(stop)
             else:
-                await Scheduler(broker, deduper=deduper).run_forever(stop)
+                scheduler = Scheduler(broker, deduper=deduper)
+                for spec in args.cron or []:
+                    job_factory = _cron_job(settings.queue, spec.job_type)
+                    scheduler.add_cron(spec.name, spec.expr, job_factory)
+                await scheduler.run_forever(stop)
     finally:
         await redis.aclose()
         for sig in (signal.SIGINT, signal.SIGTERM):

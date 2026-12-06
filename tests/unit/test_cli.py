@@ -1,6 +1,6 @@
 import pytest
 
-from relay.cli import build_parser
+from relay.cli import CronSpec, _cron_job, build_parser
 from relay.handlers import effect_handler, get_handler, noop_handler
 from relay.jobs import Job
 
@@ -56,3 +56,43 @@ def test_invalid_options() -> None:
     for args in (["worker", "--handler", "delay:-1"], ["worker", "--concurrency", "0"]):
         with pytest.raises(SystemExit):
             build_parser().parse_args(args)
+
+
+def test_scheduler_cron_options() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["scheduler"]).cron is None
+    args = parser.parse_args(
+        [
+            "scheduler",
+            "--cron",
+            "nightly",
+            "0 3 * * *",
+            "report",
+            "--cron",
+            "tick",
+            "* * * * *",
+            "ping",
+        ]
+    )
+    assert args.cron == [
+        CronSpec("nightly", "0 3 * * *", "report"),
+        CronSpec("tick", "* * * * *", "ping"),
+    ]
+
+
+def test_cron_job_factory_builds_fresh_jobs() -> None:
+    make_job = _cron_job("urgent", "report")
+    first, second = make_job(), make_job()
+    assert first.id != second.id
+    assert (first.queue, first.payload) == ("urgent", {"type": "report"})
+
+
+def test_invalid_cron_options(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["scheduler", "--cron", "bad", "not a cron", "report"])
+    assert "invalid cron expression" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["scheduler", "--cron", "a", "* * * * *", "x", "--cron", "a", "0 * * * *", "y"]
+        )
+    assert "duplicate name" in capsys.readouterr().err
